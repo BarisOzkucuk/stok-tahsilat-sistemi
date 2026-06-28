@@ -1,0 +1,243 @@
+// Prisma şeması — teknik plan §3. Para: Decimal(19,4). Oranlar: Decimal(5,4), 0–1 kesir.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- ENUMS (değerler @stok/shared ile birebir aynı) ----------
+enum Role {
+  ADMIN
+  FINANCE
+  SALES
+}
+
+enum CheckStatus {
+  PORTFOYDE
+  TAHSILDE
+  TAHSIL_EDILDI
+  KARSILIKSIZ
+  IADE
+}
+
+enum LedgerAccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  REVENUE
+  EXPENSE
+}
+
+enum ReferenceType {
+  SALES_ORDER
+  CASH_COLLECTION
+  CHECK
+  CHECK_STATUS
+  ADJUSTMENT
+}
+
+// ---------- KULLANICILAR ----------
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String
+  username     String   @unique
+  passwordHash String   @map("password_hash")
+  role         Role
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@map("users")
+}
+
+// ---------- CARİ (MÜŞTERİ) ----------
+model Customer {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique
+  companyName String   @map("company_name")
+  taxOffice   String?  @map("tax_office")
+  taxNumber   String?  @map("tax_number")
+  phone       String?
+  address     String?
+  riskLimit   Decimal  @default(0) @db.Decimal(19, 4) @map("risk_limit")
+  status      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  pricingRules CustomerPricingRule[]
+  salesOrders  SalesOrder[]
+  checks       Check[]
+  ledgerEntries LedgerEntry[]
+
+  @@index([taxNumber])
+  @@map("customers")
+}
+
+// ---------- FİYAT KURALLARI ----------
+model CustomerPricingRule {
+  id                   String   @id @default(uuid()) @db.Uuid
+  customerId           String   @map("customer_id") @db.Uuid
+  vatRateOverride      Decimal? @db.Decimal(5, 4) @map("vat_rate_override")
+  discountRateOverride Decimal? @db.Decimal(5, 4) @map("discount_rate_override")
+  isActive             Boolean  @default(true) @map("is_active")
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+  @@map("customer_pricing_rules")
+}
+
+// ---------- ÜRÜNLER ----------
+model Product {
+  id             String   @id @default(uuid()) @db.Uuid
+  sku            String   @unique
+  name           String
+  unitPrice      Decimal  @db.Decimal(19, 4) @map("unit_price")
+  defaultVatRate Decimal  @db.Decimal(5, 4) @map("default_vat_rate")
+  stockQuantity  Int      @default(0) @map("stock_quantity")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  orderLines SalesOrderLine[]
+
+  @@map("products")
+}
+
+// ---------- SEVKİYAT / SATIŞ ----------
+model SalesOrder {
+  id             String   @id @default(uuid()) @db.Uuid
+  customerId     String   @map("customer_id") @db.Uuid
+  documentDate   DateTime @map("document_date") @db.Date
+  quarterCycleId String   @map("quarter_cycle_id")
+  grossAmount    Decimal  @db.Decimal(19, 4) @map("gross_amount")
+  discountAmount Decimal  @db.Decimal(19, 4) @map("discount_amount")
+  taxAmount      Decimal  @db.Decimal(19, 4) @map("tax_amount")
+  netTotal       Decimal  @db.Decimal(19, 4) @map("net_total")
+  createdById    String?  @map("created_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  customer Customer         @relation(fields: [customerId], references: [id])
+  lines    SalesOrderLine[]
+
+  @@index([customerId, quarterCycleId])
+  @@map("sales_orders")
+}
+
+model SalesOrderLine {
+  id                  String  @id @default(uuid()) @db.Uuid
+  orderId             String  @map("order_id") @db.Uuid
+  productId           String  @map("product_id") @db.Uuid
+  quantity            Int
+  unitPrice           Decimal @db.Decimal(19, 4) @map("unit_price")
+  appliedVatRate      Decimal @db.Decimal(5, 4) @map("applied_vat_rate")
+  appliedDiscountRate Decimal @db.Decimal(5, 4) @map("applied_discount_rate")
+  lineTotal           Decimal @db.Decimal(19, 4) @map("line_total")
+
+  order   SalesOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product    @relation(fields: [productId], references: [id])
+
+  @@index([orderId])
+  @@map("sales_order_lines")
+}
+
+// ---------- ÇEKLER ----------
+model Check {
+  id          String      @id @default(uuid()) @db.Uuid
+  customerId  String      @map("customer_id") @db.Uuid
+  bankName    String      @map("bank_name")
+  checkNumber String      @unique @map("check_number")
+  dueDate     DateTime    @map("due_date") @db.Date
+  amount      Decimal     @db.Decimal(19, 4)
+  status      CheckStatus @default(PORTFOYDE)
+  drawerInfo  String?     @map("drawer_info")
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  customer Customer @relation(fields: [customerId], references: [id])
+
+  @@index([customerId])
+  @@index([status])
+  @@index([dueDate])
+  @@map("checks")
+}
+
+// ---------- ÇİFT TARAFLI KAYIT (LEDGER) ----------
+model LedgerAccount {
+  id   String            @id @default(uuid()) @db.Uuid
+  code String            @unique
+  name String
+  type LedgerAccountType
+
+  entries LedgerEntry[]
+
+  @@map("ledger_accounts")
+}
+
+model LedgerTransaction {
+  id            String        @id @default(uuid()) @db.Uuid
+  description   String
+  referenceType ReferenceType @map("reference_type")
+  referenceId   String?       @map("reference_id") @db.Uuid
+  createdById   String?       @map("created_by_id") @db.Uuid
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  entries LedgerEntry[]
+
+  @@index([referenceType, referenceId])
+  @@map("ledger_transactions")
+}
+
+model LedgerEntry {
+  id            String   @id @default(uuid()) @db.Uuid
+  transactionId String   @map("transaction_id") @db.Uuid
+  accountId     String   @map("account_id") @db.Uuid
+  customerId    String?  @map("customer_id") @db.Uuid
+  debitAmount   Decimal  @default(0) @db.Decimal(19, 4) @map("debit_amount")
+  creditAmount  Decimal  @default(0) @db.Decimal(19, 4) @map("credit_amount")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  transaction LedgerTransaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  account     LedgerAccount     @relation(fields: [accountId], references: [id])
+  customer    Customer?         @relation(fields: [customerId], references: [id])
+
+  @@index([accountId])
+  @@index([customerId])
+  @@index([transactionId])
+  @@map("ledger_entries")
+}
+
+// ---------- DESTEK TABLOLARI ----------
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String?  @map("user_id") @db.Uuid
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  metadata   Json?
+  ipAddress  String?  @map("ip_address")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
+
+model ImportJob {
+  id            String   @id @default(uuid()) @db.Uuid
+  type          String
+  status        String   @default("PENDING")
+  totalRows     Int      @default(0) @map("total_rows")
+  processedRows Int      @default(0) @map("processed_rows")
+  insertedCount Int      @default(0) @map("inserted_count")
+  updatedCount  Int      @default(0) @map("updated_count")
+  skippedCount  Int      @default(0) @map("skipped_count")
+  errorLog      Json?    @map("error_log")
+  createdById   String?  @map("created_by_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@map("import_jobs")
+}
